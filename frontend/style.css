@@ -1,0 +1,30 @@
+* { box-sizing: border-box }
+:root { font: 16px/1.5 system-ui, sans-serif; color: #192e36; background: #f5f6f2 }
+body { margin: 0 }
+header { display:flex; align-items:center; justify-content:space-between; padding:16px max(5vw,24px); border-bottom:1px solid #ccd5d0; color:#4d625f }
+.brand { display:flex; align-items:center; gap:10px; font-size:22px; font-weight:750; color:#173d38 }
+.brand span { background:#174e43; border-radius:8px; padding:1px 9px; color:white }
+main { max-width:1150px; margin:48px auto; padding:0 24px }
+h1 { font-size:clamp(40px,7vw,70px); line-height:1; letter-spacing:-.055em; margin:0 0 28px }
+h2 { font-size:23px; letter-spacing:-.035em; margin:0 }
+.compose,.columns section { border:1px solid #c9d3cd; border-radius:14px; background:#fff; padding:24px }
+.compose { background:#e9f0e9 }
+form>label { display:block; font-weight:650; margin-bottom:8px }
+input,select,button { font:inherit; border-radius:7px; border:1px solid #acbcb3; padding:8px 12px; color:inherit; background:white }
+input { width:100%; padding:12px }
+button { cursor:pointer; font-weight:560 }
+button:disabled { opacity:.55; cursor:default }
+button:focus-visible,input:focus-visible,select:focus-visible { outline:3px solid #078875; outline-offset:2px }
+.primary { background:#195447; color:white; border-color:#195447; margin-left:auto }
+.actions,.heading,nav,.file { display:flex; gap:10px; align-items:center; flex-wrap:wrap }
+.actions { margin-top:14px }
+.heading,.file { justify-content:space-between }
+.columns { display:grid; grid-template-columns:1.15fr 1fr; gap:16px; margin-top:20px }
+nav { margin-top:18px }
+ul { list-style:none; padding:0; margin:0 }
+li { border-top:1px solid #dce2de; padding:12px 0; overflow-wrap:anywhere }
+li strong,li small { display:block }
+small,p,nav span { color:#50645f }
+progress { accent-color:#28725f; width:100%; height:8px }
+p:empty { display:none }
+@media(max-width:760px) { .columns { grid-template-columns:1fr } main { margin:32px auto }.primary { margin-left:0 } }

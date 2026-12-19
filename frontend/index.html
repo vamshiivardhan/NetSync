@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>NetSync · Downloads</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/dashboard.js" defer></script>
+</head>
+<body>
+<header><div class="brand"><span aria-hidden="true">⇅</span>NetSync</div><span>Download manager</span></header>
+<main>
+<h1>Downloads</h1>
+<section class="compose">
+<form id="download">
+<label for="source">Download link</label>
+<input id="source" required placeholder="Paste a file URL or magnet link" autocomplete="off">
+<div class="actions"><label for="target">Save to</label>
+<select id="target"><option value="mac">This Mac</option><option value="cloud">Google Drive via cloud</option></select>
+<button class="primary">Start download</button></div>
+</form>
+<p role="status" id="notice"></p>
+</section>
+<div class="columns">
+<section><div class="heading"><h2>Transfers</h2><button type="button" id="wake">Wake cloud</button></div>
+<p id="connection"></p><ul id="jobs"></ul></section>
+<section><div class="heading"><h2>Google Drive</h2><button type="button" id="refresh">Refresh</button></div>
+<nav><button id="back" type="button" disabled>Up one folder</button><span id="path">/</span></nav>
+<p role="status" id="drive-status"></p><ul id="files"></ul></section>
+</div></main>
+</body></html>

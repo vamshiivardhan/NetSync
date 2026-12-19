@@ -1,0 +1,246 @@
+"""NetSync worker API. The Mac entry point also serves the dashboard."""
+import asyncio
+import hmac
+import os
+import secrets
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import requests
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .transfers import disk_budget, drive_path, files, http_download, rclone_copy, relative_path, torrent
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCAL = os.environ.get("NETSYNC_MODE") == "local"
+jobs = {}
+lock = threading.RLock()
+pool = ThreadPoolExecutor(max_workers=1)
+last_active = time.monotonic()
+stopping = False
+
+
+async def idle_timer():
+    global stopping
+    while True:
+        await asyncio.sleep(5)
+        with lock:
+            busy = any(j["state"] in {"Queued", "Downloading", "Uploading"} for j in jobs.values())
+            if not busy and time.monotonic() - last_active >= 300:
+                stopping = True
+                os.kill(os.getpid(), signal.SIGTERM)
+                return
+
+
+@asynccontextmanager
+async def lifespan(app):
+    timer = asyncio.create_task(idle_timer()) if not LOCAL and os.getenv("NETSYNC_AUTO_SLEEP") == "1" else None
+    try:
+        yield
+    finally:
+        if timer:
+            timer.cancel()
+
+
+app = FastAPI(title="NetSync", lifespan=lifespan)
+if LOCAL:
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+
+class Download(BaseModel):
+    source: str
+    kind: str = "url"
+
+
+def authorize(request: Request):
+    if LOCAL:
+        if request.method == "POST" and request.headers.get("X-NetSync-Request") != "1":
+            raise HTTPException(403, "Start requests from the local dashboard.")
+    else:
+        token = os.environ.get("NETSYNC_API_TOKEN", "")
+        supplied = request.headers.get("Authorization", "")
+        if not token or not hmac.compare_digest(supplied.encode(), ("Bearer " + token).encode()):
+            raise HTTPException(401, "Check NETSYNC_API_TOKEN on the Mac and in the Codespace.")
+
+
+def update(job_id, **fields):
+    global last_active
+    with lock:
+        jobs[job_id].update(fields)
+        last_active = time.monotonic()
+
+
+def run_job(job_id, item):
+    def report(**fields):
+        update(job_id, **fields)
+
+    try:
+        report(state="Downloading")
+        output = Path.home() / "Downloads" / "NetSync" if LOCAL else None
+        if output:
+            output.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".netsync-", dir=output) as temp:
+            work = Path(temp)
+            payload = work / "files"
+            payload.mkdir()
+            if item.kind == "drive":
+                rclone_copy("copyto", drive_path(item.source), payload / Path(item.source).name, report)
+            elif item.source.startswith("magnet:"):
+                torrent(item.source, payload, report, disk_budget(work))
+            else:
+                path = http_download(item.source, payload, report,
+                                     limit=None if LOCAL else disk_budget(work), parallel=LOCAL)
+                if not LOCAL and path.suffix.lower() == ".torrent":
+                    descriptor = path.rename(work / "source.torrent")
+                    torrent(descriptor, payload, report, disk_budget(work))
+            if LOCAL:
+                # Publish the finished folder together, with a unique name for each job.
+                destination = output / job_id
+                payload.rename(destination)
+                location = str(destination)
+            else:
+                location = drive_path(job_id)
+                report(state="Uploading", done=0, total=None, speed=0)
+                rclone_copy("copy", payload, location, report)
+        report(state="Complete", location=location, speed=0)
+    except FileNotFoundError:
+        report(state="Failed", error="A required tool or file is missing. Check the worker setup.", speed=0)
+    except (requests.RequestException, subprocess.SubprocessError):
+        report(state="Failed", error="The transfer failed. Check the source and connection.", speed=0)
+    except ValueError as exc:
+        report(state="Failed", error=str(exc), speed=0)
+    except Exception:
+        report(state="Failed", error="The worker could not finish the transfer. Check dependencies and disk space.", speed=0)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/jobs", dependencies=[Depends(authorize)])
+def list_jobs():
+    with lock:
+        return [j.copy() for j in reversed(list(jobs.values()))]
+
+
+@app.post("/api/jobs", status_code=202, dependencies=[Depends(authorize)])
+def submit(item: Download):
+    source = item.source.strip()
+    item.source = source
+    if item.kind == "drive" and LOCAL:
+        if not source or not Path(source).name:
+            raise HTTPException(400, "Select a Drive file.")
+        try:
+            relative_path(source)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    elif item.kind == "url":
+        if not (not LOCAL and source.startswith("magnet:?")):
+            try:
+                parsed = urlsplit(source)
+                valid = parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username
+            except ValueError:
+                valid = False
+            if not valid:
+                raise HTTPException(400, "Enter a direct HTTP(S) file link or a cloud magnet link.")
+    else:
+        raise HTTPException(400, "Unsupported download type.")
+    with lock:
+        if stopping:
+            raise HTTPException(503, "Worker is shutting down. Wake it again.")
+        if sum(j["state"] not in {"Failed", "Complete"} for j in jobs.values()) >= 20:
+            raise HTTPException(429, "Download queue is full.")
+        for key in list(jobs):
+            if len(jobs) < 100:
+                break
+            if jobs[key]["state"] in {"Failed", "Complete"}:
+                del jobs[key]
+        job_id = secrets.token_hex(8)
+        # Drop query strings, which can contain private download tokens.
+        name = Path(urlsplit(source).path).name if item.kind == "url" else Path(source).name
+        jobs[job_id] = {"id": job_id, "name": name or "Download", "state": "Queued",
+                        "done": 0, "total": None, "speed": 0}
+        pool.submit(run_job, job_id, item)
+    return {"id": job_id}
+
+
+@app.get("/api/files", dependencies=[Depends(authorize)])
+def browse(path: str = ""):
+    try:
+        return files(path)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(400, "Could not open this folder. Check rclone and the configured Drive path.") from exc
+
+
+if LOCAL:
+    wake_lock = threading.Lock()
+    last_wake = float("-inf")
+
+    def cloud_request(method, route, **kwargs):
+        domain = os.environ.get("NGROK_DOMAIN", "")
+        token = os.environ.get("NETSYNC_API_TOKEN", "")
+        if not token or not domain or any(c in domain for c in "/:@?#"):
+            raise HTTPException(503, "Configure NGROK_DOMAIN and NETSYNC_API_TOKEN on the Mac.")
+        try:
+            response = requests.request(method, f"https://{domain}/api/{route}", timeout=(5, 15),
+                                        headers={"Authorization": f"Bearer {token}",
+                                                 "ngrok-skip-browser-warning": "1"},
+                                        allow_redirects=False, **kwargs)
+            if response.status_code in {400, 401, 429, 503} and isinstance(response.json().get("detail"), str):
+                raise HTTPException(response.status_code, response.json()["detail"])
+            response.raise_for_status()
+            return response.json()
+        except (requests.RequestException, ValueError):
+            raise HTTPException(502, "Cloud worker is unreachable. Wake it and try again.")
+
+    @app.get("/api/cloud/jobs", dependencies=[Depends(authorize)])
+    def cloud_jobs():
+        return cloud_request("GET", "jobs")
+
+    @app.post("/api/cloud/jobs", status_code=202, dependencies=[Depends(authorize)])
+    def cloud_submit(item: Download):
+        # Only retry readiness checks. Send the actual job once.
+        try:
+            cloud_request("GET", "jobs")
+        except HTTPException as exc:
+            if exc.status_code != 502:
+                raise
+            wake()
+            deadline = time.monotonic() + 600
+            while time.monotonic() < deadline:
+                time.sleep(5)
+                try:
+                    cloud_request("GET", "jobs")
+                    break
+                except HTTPException as probe_error:
+                    if probe_error.status_code != 502:
+                        raise
+            else:
+                raise HTTPException(504, "Worker did not come online. Check the GitHub Actions run.")
+        return cloud_request("POST", "jobs", json={"source": item.source, "kind": item.kind})
+
+    @app.post("/api/wake", dependencies=[Depends(authorize)])
+    def wake():
+        global last_wake
+        with wake_lock:
+            if time.monotonic() - last_wake > 300:
+                try:
+                    subprocess.run(["gh", "workflow", "run", "pipeline.yml"], cwd=ROOT, check=True,
+                                   capture_output=True, timeout=30)
+                except (OSError, subprocess.SubprocessError):
+                    raise HTTPException(503, "Check GitHub CLI sign-in and the repository's Git remote.")
+                last_wake = time.monotonic()
+        return {"status": "Wake requested"}
+
+    app.mount("/", StaticFiles(directory=ROOT / "frontend", html=True), name="dashboard")

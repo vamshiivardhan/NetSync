@@ -1,0 +1,17 @@
+# Private settings and credentials
+.env
+.env.*
+!.env.example
+rclone.conf
+.rclone.conf
+credentials*.json
+client_secret*.json
+token*.json
+secrets/
+*.pem
+*.key
+
+# Local files created by macOS and Python
+.DS_Store
+__pycache__/
+.venv/

@@ -1,0 +1,57 @@
+name: NetSync cloud worker
+
+on:
+  repository_dispatch:
+    types: [trigger_pipeline]
+  workflow_dispatch:
+
+concurrency:
+  group: netsync-cloud-worker
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      CODESPACE_NAME: ${{ secrets.CODESPACE_NAME }}
+      GH_PROMPT_DISABLED: "1"
+    steps:
+      - name: Wake the Codespace and wait for SSH
+        timeout-minutes: 12
+        run: |
+          : "${GH_TOKEN:?Set the GH_TOKEN Actions secret}"
+          : "${CODESPACE_NAME:?Set the CODESPACE_NAME Actions secret}"
+          endpoint="/user/codespaces/$CODESPACE_NAME"
+          state=$(gh api "$endpoint" --jq '.state')
+          if [[ "$state" == Shutdown ]]; then
+            gh api --method POST "$endpoint/start" --silent
+          fi
+          for attempt in {1..30}; do
+            if timeout 12s gh codespace ssh -c "$CODESPACE_NAME" -- -o BatchMode=yes true; then
+              exit 0
+            fi
+            sleep 8
+          done
+          echo "The Codespace did not become reachable over SSH." >&2
+          exit 1
+
+      - name: Run the worker
+        timeout-minutes: 330
+        run: |
+          gh codespace ssh -c "$CODESPACE_NAME" -- -o BatchMode=yes \
+            "cd '/workspaces/${GITHUB_REPOSITORY##*/}' && exec bash cloud/start_service.sh"
+
+      - name: Stop the Codespace
+        if: always()
+        timeout-minutes: 3
+        run: |
+          for attempt in 1 2 3; do
+            if gh codespace stop -c "${CODESPACE_NAME:?Missing Codespace name}"; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
