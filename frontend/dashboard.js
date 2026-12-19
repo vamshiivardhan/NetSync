@@ -107,6 +107,66 @@ async function browse(path) {
 }
 el("refresh").onclick = () => browse(folder);
 el("back").onclick = () => browse(folder.split("/").slice(0,-1).join("/"));
+
+let nmActive = false;
+async function pollNetMerge() {
+  try {
+    const data = await api("netmerge");
+    nmActive = Boolean(data.active);
+    el("nm-toggle").disabled = !data.installed;
+    el("nm-tray").disabled = !data.installed;
+    el("nm-toggle").textContent = nmActive ? "Pause merging" : "Start merging";
+    const tip = data.adapters.length < 2
+      ? " · Connect a 2nd network (iPhone USB or Android + TetherKit) to combine speeds."
+      : "";
+    el("nm-status").textContent = data.status_text + tip;
+    el("nm-adapters").replaceChildren(
+      ...(data.adapters.length
+        ? data.adapters.map(a => { const li = node("li", a); li.className = "adapter"; return li; })
+        : [node("li", "No active adapters detected.")])
+    );
+  } catch (error) {
+    el("nm-status").textContent = "NetMerge: " + error.message;
+  }
+  setTimeout(pollNetMerge, 5000);
+}
+el("nm-toggle").onclick = async () => {
+  const button = el("nm-toggle");
+  button.disabled = true;
+  try {
+    await api("netmerge", {action: nmActive ? "off" : "on"});
+    notice(nmActive ? "NetMerge paused." : "NetMerge started.");
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    button.disabled = false;
+    pollNetMergeOnce();
+  }
+};
+el("nm-tray").onclick = async () => {
+  const button = el("nm-tray");
+  button.disabled = true;
+  try {
+    await api("netmerge", {action: "tray"});
+    notice("Opening NetMerge in your menu bar…");
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
+async function pollNetMergeOnce() {
+  try {
+    const data = await api("netmerge");
+    nmActive = Boolean(data.active);
+    el("nm-toggle").textContent = nmActive ? "Pause merging" : "Start merging";
+    el("nm-status").textContent = data.status_text + (data.adapters.length < 2
+      ? " · Connect a 2nd network (iPhone USB or Android + TetherKit) to combine speeds."
+      : "");
+  } catch (_) {}
+}
+
 browse("");
 poll("Mac", "jobs");
 poll("Cloud", "cloud/jobs");
+pollNetMerge();

@@ -7,8 +7,11 @@ header { display:flex; align-items:center; justify-content:space-between; paddin
 main { max-width:1150px; margin:48px auto; padding:0 24px }
 h1 { font-size:clamp(40px,7vw,70px); line-height:1; letter-spacing:-.055em; margin:0 0 28px }
 h2 { font-size:23px; letter-spacing:-.035em; margin:0 }
-.compose,.columns section { border:1px solid #c9d3cd; border-radius:14px; background:#fff; padding:24px }
+.compose,.netmerge,.columns section { border:1px solid #c9d3cd; border-radius:14px; background:#fff; padding:24px }
 .compose { background:#e9f0e9 }
+.netmerge { margin-top:20px; padding:18px 24px }
+.actions-inline { display:flex; gap:8px; flex-wrap:wrap }
+.adapter { padding:6px 0; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:14px }
 form>label { display:block; font-weight:650; margin-bottom:8px }
 input,select,button { font:inherit; border-radius:7px; border:1px solid #acbcb3; padding:8px 12px; color:inherit; background:white }
 input { width:100%; padding:12px }

@@ -243,4 +243,53 @@ if LOCAL:
                 last_wake = time.monotonic()
         return {"status": "Wake requested"}
 
+    def _netmerge_bin():
+        import shutil
+        return shutil.which("net-merge") or ("/opt/homebrew/bin/net-merge" if Path("/opt/homebrew/bin/net-merge").exists() else None)
+
+    class NetMergeAction(BaseModel):
+        action: str
+
+    @app.get("/api/netmerge", dependencies=[Depends(authorize)])
+    def netmerge_status():
+        binary = _netmerge_bin()
+        if not binary:
+            return {"installed": False, "active": False, "status_text": "net-merge is not installed.", "adapters": []}
+        try:
+            st = subprocess.run([binary, "status"], capture_output=True, text=True, timeout=5)
+            status_text = (st.stdout or st.stderr).strip() or "Unknown status."
+            ls = subprocess.run([binary, "list"], capture_output=True, text=True, timeout=5)
+            adapters = [
+                line[3:].strip() for line in (ls.stdout or "").splitlines()
+                if line.startswith("USE")
+            ]
+            lower = status_text.lower()
+            active = "is on" in lower or ("active" in lower and "not active" not in lower) or ("merging" in lower and "off" not in lower and "paused" not in lower)
+            if "is off" in lower:
+                active = False
+            return {"installed": True, "active": active, "status_text": status_text, "adapters": adapters}
+        except (OSError, subprocess.SubprocessError):
+            raise HTTPException(503, "Could not query net-merge.")
+
+    @app.post("/api/netmerge", dependencies=[Depends(authorize)])
+    def netmerge_control(body: NetMergeAction):
+        binary = _netmerge_bin()
+        if not binary:
+            raise HTTPException(503, "net-merge is not installed.")
+        if body.action not in {"on", "off", "tray"}:
+            raise HTTPException(400, "Unsupported net-merge action.")
+        try:
+            if body.action == "tray":
+                subprocess.Popen([binary, "tray"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                return {"status": "Starting tray"}
+            result = subprocess.run([binary, body.action], capture_output=True, text=True, timeout=10)
+            if result.returncode != 0:
+                msg = (result.stderr or result.stdout).strip() or f"net-merge {body.action} failed."
+                raise HTTPException(503, msg)
+            return {"status": (result.stdout or f"net-merge {body.action}").strip()}
+        except HTTPException:
+            raise
+        except (OSError, subprocess.SubprocessError):
+            raise HTTPException(503, f"Could not run net-merge {body.action}.")
+
     app.mount("/", StaticFiles(directory=ROOT / "frontend", html=True), name="dashboard")
