@@ -1,6 +1,10 @@
 {
   "name": "NetSync",
-  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
-  "features": {"ghcr.io/devcontainers/features/sshd:1": {}},
-  "forwardPorts": [5000]
+  "forwardPorts": [5000],
+  "portsAttributes": {
+    "5000": {
+      "onAutoForward": "ignore",
+      "visibility": "private"
+    }
+  }
 }
