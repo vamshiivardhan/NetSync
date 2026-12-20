@@ -1,37 +1,124 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light">
-<title>NetSync · Downloads</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>NetSync</title>
 <link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css">
 <script src="/dashboard.js" defer></script>
 </head>
 <body>
-<header><div class="brand"><span aria-hidden="true">⇅</span>NetSync</div><span>Download manager</span></header>
-<main>
-<h1>Downloads</h1>
-<section class="compose">
-<form id="download">
-<label for="source">Download link</label>
-<input id="source" required placeholder="Paste a file URL or magnet link" autocomplete="off">
-<div class="actions"><label for="target">Save to</label>
-<select id="target"><option value="mac">This Mac</option><option value="cloud">Google Drive via cloud</option></select>
-<button class="primary">Start download</button></div>
-</form>
-<p role="status" id="notice"></p>
-</section>
-<section class="netmerge" aria-label="NetMerge multi-connection status">
-<div class="heading"><h2>NetMerge</h2><div class="actions-inline"><button type="button" id="nm-toggle">Start merging</button><button type="button" id="nm-tray">Open tray</button></div></div>
-<p id="nm-status">Checking NetMerge…</p>
-<ul id="nm-adapters"></ul>
-</section>
-<div class="columns">
-<section><div class="heading"><h2>Transfers</h2><button type="button" id="wake">Wake cloud</button></div>
-<p id="connection"></p><ul id="jobs"></ul></section>
-<section><div class="heading"><h2>Google Drive</h2><button type="button" id="refresh">Refresh</button></div>
-<nav><button id="back" type="button" disabled>Up one folder</button><span id="path">/</span></nav>
-<p role="status" id="drive-status"></p><ul id="files"></ul></section>
-</div></main>
-</body></html>
+<div class="ambient" aria-hidden="true"></div>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+        <path d="M5 10.5H19.5M19.5 10.5L15 6M19.5 10.5L15 15" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M23 17.5H8.5M8.5 17.5L13 13M8.5 17.5L13 22" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>
+      </svg>
+      <span>NetSync</span>
+    </div>
+    <div class="topbar-status">
+      <span class="status-chip" id="nm-pill"><span class="dot" id="nm-dot"></span><span id="nm-pill-text">NetMerge · …</span></span>
+      <span class="status-chip" id="cloud-pill"><span class="dot" id="cloud-dot"></span><span id="cloud-pill-text">Cloud · Checking</span></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">Multi-link &amp; Cloud Transfer Console</p>
+        <h1>Move files<br><span class="muted">at full speed.</span></h1>
+      </div>
+
+      <form id="download" class="composer">
+        <label class="sr-only" for="source">Download link</label>
+        <div class="input-row">
+          <svg class="input-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M8.5 11.5L11.5 8.5M7 13.5L5.6 14.9a2.8 2.8 0 01-4-4L3.8 8.7a2.8 2.8 0 014 0M13 6.5l1.4-1.4a2.8 2.8 0 014 4l-2.2 2.2a2.8 2.8 0 01-4 0" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <input id="source" required placeholder="Paste a direct file URL or magnet:? link…" autocomplete="off" spellcheck="false">
+        </div>
+
+        <div class="composer-bar">
+          <div class="mode-switch" role="group" aria-label="Download destination">
+            <button type="button" class="mode-btn is-active" data-target="mac">This Mac</button>
+            <button type="button" class="mode-btn" data-target="cloud">Google Drive via cloud</button>
+          </div>
+          <select id="target" class="sr-only" aria-hidden="true" tabindex="-1">
+            <option value="mac">This Mac</option>
+            <option value="cloud">Google Drive via cloud</option>
+          </select>
+
+          <button class="pill-primary" type="submit" id="submit-btn">
+            <span>Start download</span>
+            <span class="arrow-circle" aria-hidden="true">
+              <svg viewBox="0 0 16 16" fill="none">
+                <path d="M4.5 11.5L11.5 4.5M11.5 4.5H6M11.5 4.5V10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </button>
+        </div>
+
+        <p role="status" id="notice" class="notice"></p>
+      </form>
+    </section>
+
+    <section class="panel netmerge-panel" aria-label="NetMerge multi-connection status">
+      <div class="panel-head">
+        <div class="title-group">
+          <h2>NetMerge</h2>
+          <span class="meta-badge" id="nm-count">0 adapters</span>
+        </div>
+        <div class="btn-group">
+          <button type="button" class="pill-ghost" id="nm-toggle">Start merging</button>
+          <button type="button" class="pill-ghost" id="nm-tray">Open tray</button>
+        </div>
+      </div>
+      <div class="netmerge-body">
+        <p id="nm-status" class="subtext">Checking NetMerge…</p>
+        <ul id="nm-adapters" class="adapter-list"></ul>
+      </div>
+    </section>
+
+    <div class="workspace-grid">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="title-group">
+            <h2>Transfers</h2>
+            <span class="meta-badge" id="job-count">0</span>
+          </div>
+          <button type="button" class="pill-ghost" id="wake">
+            <span>Wake cloud</span>
+            <span class="mini-dot" aria-hidden="true"></span>
+          </button>
+        </div>
+        <p id="connection" class="connection-note"></p>
+        <ul id="jobs" class="job-list"></ul>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="title-group">
+            <h2>Google Drive</h2>
+            <span class="meta-badge" id="drive-count">0 items</span>
+          </div>
+          <button type="button" class="pill-ghost" id="refresh">Refresh</button>
+        </div>
+        <nav class="breadcrumb" aria-label="Drive folder path">
+          <button id="back" type="button" class="pill-subtle" disabled>↑ Up</button>
+          <span id="path" class="mono path-text">/</span>
+        </nav>
+        <p role="status" id="drive-status" class="subtext"></p>
+        <ul id="files" class="file-list"></ul>
+      </section>
+    </div>
+  </main>
+</div>
+</body>
+</html>
