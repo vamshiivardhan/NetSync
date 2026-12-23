@@ -74,4 +74,13 @@ while kill -0 "$server_pid" 2>/dev/null; do
   fi
   sleep 1
 done
-wait "$server_pid"
+if wait "$server_pid"; then
+  rc=0
+else
+  rc=$?
+fi
+# 143 = SIGTERM from the 5-minute idle auto-sleep timer.
+if [[ $rc -eq 0 || $rc -eq 143 ]]; then
+  exit 0
+fi
+exit "$rc"

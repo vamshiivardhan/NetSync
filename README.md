@@ -4,7 +4,9 @@ NetSync runs a download dashboard on your Mac. Save a file to the Mac, or send a
 
 ## Run the Mac dashboard
 
-From the project folder, run:
+To run both the dashboard and transfer worker on your Mac, use `bash local/start.sh --all-local`. Open **http://127.0.0.1:5001**. The worker listens on loopback port 5002 and uses a temporary access token. Both processes stop with Control-C. **This Mac** saves direct downloads locally. **Google Drive via this Mac** processes direct links, magnets, and torrent links locally and uploads the result using your Mac’s configured rclone remote. Opening the Drive tab also uses that remote.
+
+To use a Codespace for the worker, start just the Mac dashboard from the project folder:
 
 ```sh
 bash local/start.sh

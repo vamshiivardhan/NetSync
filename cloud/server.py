@@ -19,10 +19,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .transfers import disk_budget, drive_path, files, http_download, rclone_copy, relative_path, torrent
+from .transfers import disk_budget, drive_path, files, hf_stream, http_download, http_stream, parse_hf_repo, rclone_copy, relative_path, storage_info, torrent
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = os.environ.get("NETSYNC_MODE") == "local"
+LOOPBACK_WORKER = os.environ.get("NETSYNC_LOOPBACK_WORKER") == "1"
 jobs = {}
 lock = threading.RLock()
 pool = ThreadPoolExecutor(max_workers=1)
@@ -95,9 +96,18 @@ def run_job(job_id, item):
             payload.mkdir()
             if item.kind == "drive":
                 rclone_copy("copyto", drive_path(item.source), payload / Path(item.source).name, report)
+            elif item.kind == "hf":
+                location = hf_stream(item.source, report)
+                report(state="Complete", location=location, speed=0)
+                return
             elif item.source.startswith("magnet:"):
                 torrent(item.source, payload, report, disk_budget(work))
             else:
+                if not LOCAL:
+                    location = http_stream(item.source, job_id, report)
+                    if location is not None:
+                        report(state="Complete", location=location, speed=0)
+                        return
                 path = http_download(item.source, payload, report,
                                      limit=None if LOCAL else disk_budget(work), parallel=LOCAL)
                 if not LOCAL and path.suffix.lower() == ".torrent":
@@ -145,15 +155,27 @@ def submit(item: Download):
             relative_path(source)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+    elif item.kind == "hf" and not LOCAL:
+        try:
+            repo_id, _ = parse_hf_repo(source)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        item.source = source
     elif item.kind == "url":
-        if not (not LOCAL and source.startswith("magnet:?")):
+        if not LOCAL and ("huggingface.co/" in source or (" " not in source and "://" not in source and not source.startswith("magnet:") and source.count("/") == 1)):
+            try:
+                repo_id, _ = parse_hf_repo(source)
+                item.kind = "hf"
+            except ValueError:
+                pass
+        if item.kind == "url" and not (not LOCAL and source.startswith("magnet:?")):
             try:
                 parsed = urlsplit(source)
                 valid = parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username
             except ValueError:
                 valid = False
             if not valid:
-                raise HTTPException(400, "Enter a direct HTTP(S) file link or a cloud magnet link.")
+                raise HTTPException(400, "Enter a direct HTTP(S) file link, Hugging Face repo, or magnet link.")
     else:
         raise HTTPException(400, "Unsupported download type.")
     with lock:
@@ -168,7 +190,10 @@ def submit(item: Download):
                 del jobs[key]
         job_id = secrets.token_hex(8)
         # Drop query strings, which can contain private download tokens.
-        name = Path(urlsplit(source).path).name if item.kind == "url" else Path(source).name
+        if item.kind == "hf":
+            name = f"HF · {parse_hf_repo(source)[0]}"
+        else:
+            name = Path(urlsplit(source).path).name if item.kind == "url" else Path(source).name
         jobs[job_id] = {"id": job_id, "name": name or "Download", "state": "Queued",
                         "done": 0, "total": None, "speed": 0}
         pool.submit(run_job, job_id, item)
@@ -187,13 +212,18 @@ if LOCAL:
     wake_lock = threading.Lock()
     last_wake = float("-inf")
 
+    @app.get("/api/runtime", dependencies=[Depends(authorize)])
+    def runtime():
+        return {"local_worker": LOOPBACK_WORKER}
+
     def cloud_request(method, route, **kwargs):
         domain = os.environ.get("NGROK_DOMAIN", "")
         token = os.environ.get("NETSYNC_API_TOKEN", "")
-        if not token or not domain or any(c in domain for c in "/:@?#"):
+        if not LOOPBACK_WORKER and (not token or not domain or any(c in domain for c in "/:@?#")):
             raise HTTPException(503, "Configure NGROK_DOMAIN and NETSYNC_API_TOKEN on the Mac.")
+        base_url = "http://127.0.0.1:5002" if LOOPBACK_WORKER else f"https://{domain}"
         try:
-            response = requests.request(method, f"https://{domain}/api/{route}", timeout=(5, 15),
+            response = requests.request(method, f"{base_url}/api/{route}", timeout=(5, 15),
                                         headers={"Authorization": f"Bearer {token}",
                                                  "ngrok-skip-browser-warning": "1"},
                                         allow_redirects=False, **kwargs)
@@ -202,6 +232,8 @@ if LOCAL:
             response.raise_for_status()
             return response.json()
         except (requests.RequestException, ValueError):
+            if LOOPBACK_WORKER:
+                raise HTTPException(502, "Local worker is unreachable. Restart the local launcher.")
             raise HTTPException(502, "Cloud worker is unreachable. Wake it and try again.")
 
     @app.get("/api/cloud/jobs", dependencies=[Depends(authorize)])
@@ -210,6 +242,8 @@ if LOCAL:
 
     @app.post("/api/cloud/jobs", status_code=202, dependencies=[Depends(authorize)])
     def cloud_submit(item: Download):
+        if LOOPBACK_WORKER:
+            return cloud_request("POST", "jobs", json={"source": item.source, "kind": item.kind})
         # Only retry readiness checks. Send the actual job once.
         try:
             cloud_request("GET", "jobs")
@@ -233,6 +267,8 @@ if LOCAL:
     @app.post("/api/wake", dependencies=[Depends(authorize)])
     def wake():
         global last_wake
+        if LOOPBACK_WORKER:
+            raise HTTPException(409, "The worker runs on this Mac.")
         with wake_lock:
             if time.monotonic() - last_wake > 300:
                 try:
@@ -291,5 +327,23 @@ if LOCAL:
             raise
         except (OSError, subprocess.SubprocessError):
             raise HTTPException(503, f"Could not run net-merge {body.action}.")
+
+    storage_cache = {"at": 0.0, "data": None}
+    storage_lock = threading.Lock()
+
+    @app.get("/api/storage", dependencies=[Depends(authorize)])
+    def storage():
+        with storage_lock:
+            now = time.monotonic()
+            if storage_cache["data"] is not None and now - storage_cache["at"] < 20:
+                return storage_cache["data"]
+        try:
+            data = storage_info()
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(400, str(exc) or "Could not read storage info.") from exc
+        with storage_lock:
+            storage_cache["data"] = data
+            storage_cache["at"] = time.monotonic()
+        return data
 
     app.mount("/", StaticFiles(directory=ROOT / "frontend", html=True), name="dashboard")
